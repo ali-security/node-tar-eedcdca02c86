@@ -257,16 +257,21 @@ t.test('extended headers do not apply to meta entries', t => {
     t.not(entry.uid, 1234, `${type} uid not taken from global header`)
   }
 
-  // but the file entry that follows them does get the extended fields
+  // but the file entry that follows them does get the extended fields.
+  // The size comes from the Header, where the local value wins, since
+  // that is the size of the body.
   const h = new Header({ path: 'foo', size: 23, type: 'File' })
   h.encode()
-  const entry = new ReadEntry(new Header(h.block), ex, gex)
+  const entry = new ReadEntry(new Header(h.block, 0, ex, gex), ex, gex)
   t.match(entry, {
     meta: false,
     path: 'smuggled',
     linkpath: 'link',
-    size: 3 * 1024 * 1024,
+    size: 2 * 1024 * 1024,
     uid: 1234,
   })
+  t.equal(entry.size, 2 * 1024 * 1024, 'local size wins')
+  t.equal(new ReadEntry(new Header(h.block), ex, gex).size, 23,
+    'size is not taken from the extended headers')
   t.end()
 })
