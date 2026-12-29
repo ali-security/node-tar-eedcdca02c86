@@ -3532,3 +3532,97 @@ t.test('drive-relative paths and linkpaths may not escape with ..', t => {
 
   t.end()
 })
+
+t.test('rooted symlink linkpaths may not escape with ..', t => {
+  // CVE-2026-31802: a drive-relative or absolute linkpath only shows
+  // its '..' parts once the root is stripped, so `a/b/l -> C:../../../x`
+  // points outside of the extraction directory.
+  const data = makeTar([
+    {
+      path: 'a/winrootdotsescapelink',
+      type: 'SymbolicLink',
+      linkpath: 'c:..\\..\\..\\..\\foo\\bar',
+    },
+    {
+      path: 'x',
+      type: 'SymbolicLink',
+      linkpath: 'c:..',
+    },
+    {
+      path: 'posixescape',
+      type: 'SymbolicLink',
+      linkpath: '/../../../foo/bar',
+    },
+    {
+      path: 'a/b/l',
+      type: 'SymbolicLink',
+      linkpath: 'C:../../../target.txt',
+    },
+    {
+      path: 'a/b/ok',
+      type: 'SymbolicLink',
+      linkpath: 'c:../x',
+    },
+    '',
+    '',
+  ])
+
+  const escapes = ['a/winrootdotsescapelink', 'x', 'posixescape', 'a/b/l']
+
+  const check = (t, dir, warnings) => {
+    const out = path.resolve(dir, 'out')
+    t.strictSame(warnings, escapes.map(() =>
+      ['TAR_ENTRY_ERROR', 'linkpath escapes extraction directory']))
+    for (const p of escapes) {
+      t.throws(() => fs.lstatSync(path.resolve(out, p)), { code: 'ENOENT' },
+        `${p} not created`)
+    }
+    // links that stay inside the extraction directory are still created
+    t.ok(fs.lstatSync(path.resolve(out, 'a/b/ok')).isSymbolicLink(),
+      'in-tree drive-relative link created')
+    // writing to the path does not clobber the file outside
+    fs.writeFileSync(path.resolve(out, 'a/b/l'), 'PWNED')
+    t.equal(fs.readFileSync(path.resolve(dir, 'target.txt'), 'utf8'),
+      'ORIGINAL DATA')
+    t.end()
+  }
+
+  const onwarn = warnings => (c, w) => warnings.push([c, w])
+
+  t.test('async', t => {
+    const dir = t.testdir({ 'target.txt': 'ORIGINAL DATA', out: {} })
+    const warnings = []
+    new Unpack({
+      cwd: path.resolve(dir, 'out'),
+      onwarn: onwarn(warnings),
+    }).on('close', () => check(t, dir, warnings)).end(data)
+  })
+
+  t.test('sync', t => {
+    const dir = t.testdir({ 'target.txt': 'ORIGINAL DATA', out: {} })
+    const warnings = []
+    new UnpackSync({
+      cwd: path.resolve(dir, 'out'),
+      onwarn: onwarn(warnings),
+    }).end(data)
+    check(t, dir, warnings)
+  })
+
+  t.test('preservePaths allows them', t => {
+    const dir = t.testdir({ 'target.txt': 'ORIGINAL DATA', out: {} })
+    const warnings = []
+    new UnpackSync({
+      cwd: path.resolve(dir, 'out'),
+      preservePaths: true,
+      onwarn: onwarn(warnings),
+    }).end(data)
+    t.strictSame(warnings, [])
+    for (const p of escapes.concat('a/b/ok')) {
+      t.ok(fs.lstatSync(path.resolve(dir, 'out', p)).isSymbolicLink(),
+        `${p} created`)
+    }
+    t.end()
+  })
+
+  t.end()
+})
