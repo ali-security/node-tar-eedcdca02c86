@@ -3445,3 +3445,90 @@ t.test('recognize C:.. as a dot path part in hardlink linkpaths', t => {
 
   t.end()
 })
+
+t.test('drive-relative paths and linkpaths may not escape with ..', t => {
+  // CVE-2026-29786: `c:../x` has no '..' path part until its drive root
+  // is stripped off, at which point it becomes `../x`.
+  const data = makeTar([
+    {
+      path: 'h1',
+      type: 'Link',
+      linkpath: 'C:../t',
+    },
+    {
+      path: 'h2',
+      type: 'Link',
+      linkpath: 'c:..\\t',
+    },
+    {
+      path: 'h3',
+      type: 'Link',
+      linkpath: 'C:C:../t',
+    },
+    {
+      path: 'C:../f1',
+      type: 'File',
+      size: 1,
+    },
+    'x',
+    {
+      path: 'c:..\\f2',
+      type: 'File',
+      size: 1,
+    },
+    'x',
+    {
+      path: 'C:C:../f3',
+      type: 'File',
+      size: 1,
+    },
+    'x',
+    {
+      path: 'C:foo',
+      type: 'File',
+      size: 3,
+    },
+    'foo',
+    '',
+    '',
+  ])
+
+  const check = (t, dir, warnings) => {
+    const out = path.resolve(dir, 'out')
+    t.strictSame(warnings, [
+      ['TAR_ENTRY_ERROR', "linkpath contains '..'"],
+      ['TAR_ENTRY_ERROR', "linkpath contains '..'"],
+      ['TAR_ENTRY_ERROR', "linkpath contains '..'"],
+      ['TAR_ENTRY_ERROR', "path contains '..'"],
+      ['TAR_ENTRY_ERROR', "path contains '..'"],
+      ['TAR_ENTRY_ERROR', "path contains '..'"],
+      ['TAR_ENTRY_INFO', 'stripping C: from absolute path'],
+    ])
+    t.strictSame(fs.readdirSync(dir).sort(), ['out', 't'])
+    t.strictSame(fs.readdirSync(out), ['foo'])
+    t.equal(fs.readFileSync(path.resolve(out, 'foo'), 'utf8'), 'foo')
+    t.equal(fs.readFileSync(path.resolve(dir, 't'), 'utf8'), 'ORIGINAL DATA')
+    t.end()
+  }
+
+  t.test('async', t => {
+    const dir = t.testdir({ t: 'ORIGINAL DATA', out: {} })
+    const warnings = []
+    new Unpack({
+      cwd: path.resolve(dir, 'out'),
+      onwarn: (c, w) => warnings.push([c, w]),
+    }).on('close', () => check(t, dir, warnings)).end(data)
+  })
+
+  t.test('sync', t => {
+    const dir = t.testdir({ t: 'ORIGINAL DATA', out: {} })
+    const warnings = []
+    new UnpackSync({
+      cwd: path.resolve(dir, 'out'),
+      onwarn: (c, w) => warnings.push([c, w]),
+    }).end(data)
+    check(t, dir, warnings)
+  })
+
+  t.end()
+})
