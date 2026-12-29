@@ -185,3 +185,20 @@ t.test('on windows, everything collides with everything', t => {
   t.equal(reserve(['some/path'], f1), true)
   t.equal(reserve(['other/path'], f2), false)
 })
+
+t.test('a reservation whose paths are related to each other', t => {
+  // a link to its own parent directory or child, or the same path
+  // twice, must not wait for itself, or the extraction never ends.
+  const ran = []
+  const fn = name => done => {
+    ran.push(name)
+    done()
+  }
+  t.ok(reserve(['r/a/b', 'r/a'], fn('parent')), 'parent starts right away')
+  t.ok(reserve(['r/x', 'r/x/y'], fn('child')), 'child starts right away')
+  t.ok(reserve(['r/s', 'r/./s'], fn('same')), 'same path starts right away')
+  // nothing is left behind that blocks a later reservation
+  t.ok(reserve(['r/a', 'r/x/y', 'r/s'], fn('later')), 'later starts')
+  t.strictSame(ran, ['parent', 'child', 'same', 'later'])
+  t.end()
+})
