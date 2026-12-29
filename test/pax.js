@@ -331,3 +331,96 @@ t.test('no negative size', t => {
   })
   t.end()
 })
+
+t.test('string fields stay string', t => {
+  const parsed = Pax.parse(
+    '14 path=12345\n18 linkpath=54321\n13 WAT=12345\n15 ctime=12345\n',
+    null, false)
+  t.same(parsed, {
+    atime: null,
+    charset: null,
+    comment: null,
+    ctime: new Date('1970-01-01T03:25:45.000Z'),
+    gid: null,
+    gname: null,
+    linkpath: '54321',
+    mtime: null,
+    path: '12345',
+    size: null,
+    uid: null,
+    uname: null,
+    dev: null,
+    ino: null,
+    nlink: null,
+    global: false,
+  })
+  // t.same is a loose comparison, so check the types strictly as well
+  t.equal(parsed.path, '12345')
+  t.equal(parsed.linkpath, '54321')
+  t.type(parsed.ctime, Date)
+  t.notOk('WAT' in parsed, 'unknown keys are dropped')
+  t.end()
+})
+
+t.test('values are parsed according to their known types', t => {
+  const record = (k, v) => {
+    const s = ` ${k}=${v}\n`
+    let len = s.length + 1
+    while (len !== String(len).length + s.length) {
+      len = String(len).length + s.length
+    }
+    return len + s
+  }
+  const parsed = Pax.parse([
+    record('path', '1'),
+    record('linkpath', '2'),
+    record('type', '3'),
+    record('charset', '4'),
+    record('comment', '5'),
+    record('gname', '6'),
+    record('uname', '7'),
+    record('atime', '8'),
+    record('mtime', '9'),
+    record('ctime', '10'),
+    record('size', '11'),
+    record('gid', '12'),
+    record('uid', '13'),
+    record('SCHILY.dev', '14'),
+    record('SCHILY.ino', '15'),
+    record('SCHILY.nlink', '16'),
+    record('mode', '17'),
+    record('LIBARCHIVE.creationtime', '18'),
+  ].join(''), null, false)
+  t.strictSame({
+    path: parsed.path,
+    linkpath: parsed.linkpath,
+    charset: parsed.charset,
+    comment: parsed.comment,
+    gname: parsed.gname,
+    uname: parsed.uname,
+    size: parsed.size,
+    gid: parsed.gid,
+    uid: parsed.uid,
+    dev: parsed.dev,
+    ino: parsed.ino,
+    nlink: parsed.nlink,
+  }, {
+    path: '1',
+    linkpath: '2',
+    charset: '4',
+    comment: '5',
+    gname: '6',
+    uname: '7',
+    size: 11,
+    gid: 12,
+    uid: 13,
+    dev: 14,
+    ino: 15,
+    nlink: 16,
+  })
+  t.equal(parsed.atime.getTime(), 8000)
+  t.equal(parsed.mtime.getTime(), 9000)
+  t.equal(parsed.ctime.getTime(), 10000)
+  t.notOk('LIBARCHIVE.creationtime' in parsed, 'unknown keys are dropped')
+  t.end()
+})

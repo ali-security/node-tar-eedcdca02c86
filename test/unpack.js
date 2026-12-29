@@ -23,6 +23,7 @@ const mutateFS = require('mutate-fs')
 const eos = require('end-of-stream')
 const normPath = require('../lib/normalize-windows-path.js')
 const ReadEntry = require('../lib/read-entry.js')
+const Pax = require('../lib/pax.js')
 
 // On Windows in particular, the "really deep folder path" file
 // often tends to cause problems, which don't indicate a failure
@@ -3656,6 +3657,124 @@ t.test('pax path and linkpath values end at a NUL byte', t => {
     t.strictSame(fs.readdirSync(dir).sort(), ['link', 'x'])
     t.equal(fs.readFileSync(path.resolve(dir, 'x'), 'utf8'), 'abc')
     t.equal(fs.readFileSync(path.resolve(dir, 'link'), 'utf8'), 'abc')
+    t.end()
+  }
+
+  t.test('async', t => {
+    const dir = t.testdir({})
+    const warnings = []
+    new Unpack({
+      cwd: dir,
+      onwarn: (c, m) => warnings.push([c, m]),
+    }).on('close', () => check(t, dir, warnings)).end(data)
+  })
+
+  t.test('sync', t => {
+    const dir = t.testdir({})
+    const warnings = []
+    new UnpackSync({
+      cwd: dir,
+      onwarn: (c, m) => warnings.push([c, m]),
+    }).end(data)
+    check(t, dir, warnings)
+  })
+
+  t.end()
+})
+
+t.test('numeric pax/entry name discernment', t => {
+  const numericName = '12345'
+  const alphaName = 'abcde'
+  for (const strict of [true, false]) {
+    t.test('strict=' + strict, t => {
+      for (const paxName of [numericName, alphaName]) {
+        t.test('paxName=' + paxName, t => {
+          for (const entryName of [numericName, alphaName]) {
+            t.test('entryName=' + entryName, t => {
+              const paxHeader = new Pax({
+                path: paxName,
+                size: '12345\n'.length,
+              }, false)
+              const paxData = paxHeader.encode()
+              const data = makeTar([
+                paxData,
+                {
+                  type: 'File',
+                  path: entryName,
+                  mode: 0o755,
+                  ctime: new Date('2000-01-01T00:00:00.000Z'),
+                  mtime: new Date('2000-01-01T00:00:00.000Z'),
+                  size: '12345\n'.length,
+                },
+                '12345\n',
+                '',
+                '',
+              ])
+
+              t.test('sync', t => {
+                const dir = t.testdir({})
+                new UnpackSync({ strict, cwd: dir }).end(data)
+                t.equal(
+                  fs.readFileSync(dir + '/' + paxName, 'utf8'),
+                  '12345\n'
+                )
+                t.end()
+              })
+
+              t.test('async', t => {
+                const dir = t.testdir({})
+                new Unpack({ strict, cwd: dir }).on('close', () => {
+                  t.equal(
+                    fs.readFileSync(dir + '/' + paxName, 'utf8'),
+                    '12345\n'
+                  )
+                  t.end()
+                }).end(data)
+              })
+              t.end()
+            })
+          }
+          t.end()
+        })
+      }
+
+      t.end()
+    })
+  }
+  t.end()
+})
+
+t.test('numeric pax path and linkpath on non-file entries', t => {
+  // Directory and link entries go on to the path checks in Unpack, which
+  // call string methods on the path and linkpath, so a number from the pax
+  // header there would throw outside of any error handling.
+  const pax = obj => new Pax(obj, false).encode()
+  const data = makeTar([
+    pax({ path: '12345' }),
+    { type: 'Directory', path: 'placeholder-dir', mode: 0o755 },
+    pax({ path: '67890' }),
+    { type: 'File', path: 'placeholder-file', mode: 0o644, size: 6 },
+    '12345\n',
+    pax({ path: '11111', linkpath: '67890' }),
+    { type: 'Link', path: 'placeholder-link', linkpath: 'placeholder' },
+    pax({ path: '22222', linkpath: '67890' }),
+    { type: 'SymbolicLink', path: 'placeholder-sym', linkpath: 'placeholder' },
+    '',
+    '',
+  ])
+
+  const check = (t, dir, warnings) => {
+    // creating symlinks on windows may fail without special privileges
+    if (!isWindows) {
+      t.strictSame(warnings, [])
+    }
+    t.ok(fs.statSync(path.resolve(dir, '12345')).isDirectory(), 'directory')
+    t.equal(fs.readFileSync(path.resolve(dir, '67890'), 'utf8'), '12345\n')
+    t.equal(fs.readFileSync(path.resolve(dir, '11111'), 'utf8'), '12345\n',
+      'hardlink')
+    if (!isWindows) {
+      t.equal(fs.readlinkSync(path.resolve(dir, '22222')), '67890', 'symlink')
+    }
     t.end()
   }
 
