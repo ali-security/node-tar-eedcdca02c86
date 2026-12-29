@@ -4046,18 +4046,6 @@ t.test('no linking through a symlink', t => {
     t.test(type, t => {
       const exploit = makeTar([
         {
-          type: 'SymbolicLink',
-          path: 'a/b/up',
-          linkpath: '../..',
-          mode: 0o755,
-        },
-        {
-          type: 'SymbolicLink',
-          path: 'a/b/escape',
-          linkpath: 'up/..',
-          mode: 0o755,
-        },
-        {
           type,
           path: 'exploit',
           linkpath: 'a/b/escape/exploited-file',
@@ -4066,10 +4054,17 @@ t.test('no linking through a symlink', t => {
         '',
         '',
       ])
-      const setup = t => t.testdir({
-        x: {},
-        'exploited-file': 'original content',
-      })
+      const setup = t => {
+        const dir = t.testdir({
+          x: { a: { b: {} } },
+          'exploited-file': 'original content',
+        })
+        // An archive cannot make a symlink that leaves the
+        // directory, so this one is on disk before the extraction.
+        // It is a junction, so that it can be made on windows as well.
+        fs.symlinkSync('../../..', dir + '/x/a/b/escape', 'junction')
+        return dir
+      }
       const check = t => {
         fs.writeFileSync(t.testdirName + '/x/exploit', 'pwned')
         t.equal(
