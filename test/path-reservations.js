@@ -202,3 +202,48 @@ t.test('a reservation whose paths are related to each other', t => {
   t.strictSame(ran, ['parent', 'child', 'same', 'later'])
   t.end()
 })
+
+t.test('the root waits for a task below it, and the reverse', t => {
+  const log = []
+  const task = name => done => {
+    log.push(`${name} start`)
+    setTimeout(() => {
+      log.push(`${name} end`)
+      done()
+      if (name === 'after') {
+        t.strictSame(log, [
+          'below start',
+          'below end',
+          'root start',
+          'root end',
+          'after start',
+          'after end',
+        ])
+        t.end()
+      }
+    })
+  }
+  t.ok(reserve(['/a/b'], task('below')), 'below starts right away')
+  t.notOk(reserve(['/'], task('root')), 'root waits for below')
+  t.notOk(reserve(['/c'], task('after')), 'after waits for root')
+})
+
+// A path uses memory for its own parts, and not for each of its
+// parent paths. GHSA-7c32-79xj-j3jp.
+t.test('long paths with many parts use little memory', t => {
+  const path = i =>
+    Array.from({ length: 1024 }, () => `${i}`.padEnd(31, 'b')).join('/')
+  const open = []
+  const started = []
+  const before = process.memoryUsage().heapUsed
+  for (let i = 0; i < 16; i++) {
+    started.push(reserve([path(i)], done => open.push(done)))
+  }
+  const used = process.memoryUsage().heapUsed - before
+  open.forEach(done => done())
+  t.strictSame(started, new Array(16).fill(true), 'all start right away')
+  // 16 paths of 32 KiB. A string for each parent path of each one
+  // would be more than 250 MiB.
+  t.ok(used < 64 * 1024 * 1024, `${used} bytes`)
+  t.end()
+})
