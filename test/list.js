@@ -4,6 +4,8 @@ const list = require('../lib/list.js')
 const path = require('path')
 const fs = require('fs')
 const mutateFS = require('mutate-fs')
+const makeTar = require('./make-tar.js')
+const Pax = require('../lib/pax.js')
 
 t.test('basic', t => {
   const file = path.resolve(__dirname, 'fixtures/tars/long-paths.tar')
@@ -225,5 +227,90 @@ t.test('noResume option', t => {
     noResume: true,
   }))
 
+  t.end()
+})
+
+t.test('files filter looks at each parent directory', t => {
+  const filter = list(['x', '/abs/dir', 'p//q']).filter
+  t.equal(filter('x/y', {}), true)
+  const deep = 'a/'.repeat(150) + 'b'
+  t.equal(filter('x/' + deep, {}), true)
+  t.equal(filter('/abs/dir/' + deep, {}), true)
+  t.equal(filter('y/' + deep, {}), false)
+  t.equal(filter('/abs/' + deep, {}), false)
+  t.equal(filter('p//q/r', {}), true)
+  t.equal(filter('p/q/r', {}), false)
+
+  const pax = p => new Pax({ path: p }, false).encode()
+  const input = makeTar([
+    pax('x/' + deep),
+    { path: 'f', type: 'File', size: 4 },
+    'deep',
+    pax('y/' + deep),
+    { path: 'g', type: 'File', size: 0 },
+    '',
+    '',
+  ])
+
+  t.test('stream', t => {
+    const found = []
+    list({ onentry: entry => found.push(entry.path) }, ['x']).end(input)
+    t.strictSame(found, ['x/' + deep])
+    t.end()
+  })
+
+  t.test('file sync', t => {
+    const dir = t.testdir({ 'deep.tar': input })
+    const found = []
+    list({
+      file: path.resolve(dir, 'deep.tar'),
+      sync: true,
+      onentry: entry => found.push(entry.path),
+    }, ['x'])
+    t.strictSame(found, ['x/' + deep])
+    t.end()
+  })
+
+  t.test('file async', t => {
+    const dir = t.testdir({ 'deep.tar': input })
+    const found = []
+    return list({
+      file: path.resolve(dir, 'deep.tar'),
+      onentry: entry => found.push(entry.path),
+    }, ['x']).then(() => t.strictSame(found, ['x/' + deep]))
+  })
+
+  t.end()
+})
+
+t.test('files filter of a very long path is fast', t => {
+  const filter = list(['x']).filter
+  const long = 'a/'.repeat(500000)
+  t.equal(filter('x/' + long + 'b', {}), true)
+  t.equal(filter('y/' + long + 'b', {}), false)
+  t.equal(filter('/x/' + long + 'b', {}), false)
+  t.end()
+})
+
+t.test('files filter of a very deep archive path does not recurse', t => {
+  // a GNU long path of 100000 levels is still under maxMetaEntrySize
+  const deep = 'a/'.repeat(100000) + 'b'
+  const longPath = p => [
+    { path: '././@LongLink', type: 'NextFileHasLongPath', size: p.length },
+    p,
+  ]
+  const input = makeTar([
+    ...longPath('y/' + deep),
+    { path: 'placeholder-y', type: 'File', size: 1 },
+    'y',
+    ...longPath('x/' + deep),
+    { path: 'placeholder-x', type: 'File', size: 1 },
+    'x',
+    '',
+    '',
+  ])
+  const found = []
+  list({ onentry: entry => found.push(entry.path) }, ['x']).end(input)
+  t.strictSame(found, ['x/' + deep])
   t.end()
 })

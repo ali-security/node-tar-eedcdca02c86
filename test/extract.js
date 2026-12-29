@@ -465,3 +465,57 @@ t.test('max decompression ratio', t => {
 
   t.end()
 })
+
+t.test('files filter of very deep paths does not recurse', t => {
+  // a GNU long path of 100000 levels is still under maxMetaEntrySize
+  const deep = 'a/'.repeat(100000) + 'b'
+  const longPath = p => [
+    { path: '././@LongLink', type: 'NextFileHasLongPath', size: p.length },
+    p,
+  ]
+  const data = makeTar([
+    ...longPath('y/' + deep),
+    { path: 'placeholder-y', type: 'File', size: 1 },
+    'y',
+    ...longPath('x/' + deep),
+    { path: 'placeholder-x', type: 'File', size: 1 },
+    'x',
+    { path: 'x/ok', type: 'File', size: 2 },
+    'ok',
+    { path: 'y/no', type: 'File', size: 2 },
+    'no',
+    '',
+    '',
+  ])
+
+  // the selected deep path is then refused by the maxDepth check
+  const check = (t, dir, warnings) => {
+    t.strictSame(warnings, [['TAR_ENTRY_ERROR', 'path excessively deep']])
+    t.strictSame(fs.readdirSync(dir), ['x'])
+    t.strictSame(fs.readdirSync(path.resolve(dir, 'x')), ['ok'])
+    t.equal(fs.readFileSync(path.resolve(dir, 'x/ok'), 'utf8'), 'ok')
+    t.end()
+  }
+
+  t.test('sync', t => {
+    const dir = t.testdir({})
+    const warnings = []
+    x({
+      cwd: dir,
+      sync: true,
+      onwarn: (c, m) => warnings.push([c, m]),
+    }, ['x']).end(data)
+    check(t, dir, warnings)
+  })
+
+  t.test('async', t => {
+    const dir = t.testdir({})
+    const warnings = []
+    x({
+      cwd: dir,
+      onwarn: (c, m) => warnings.push([c, m]),
+    }, ['x']).on('close', () => check(t, dir, warnings)).end(data)
+  })
+
+  t.end()
+})
