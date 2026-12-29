@@ -3574,7 +3574,8 @@ t.test('rooted symlink linkpaths may not escape with ..', t => {
   const check = (t, dir, warnings) => {
     const out = path.resolve(dir, 'out')
     t.strictSame(warnings, escapes.map(() =>
-      ['TAR_ENTRY_ERROR', 'linkpath escapes extraction directory']))
+      ['TAR_ENTRY_ERROR', 'linkpath escapes extraction directory'])
+      .concat([['TAR_ENTRY_INFO', 'stripping c: from absolute linkpath']]))
     for (const p of escapes) {
       t.throws(() => fs.lstatSync(path.resolve(out, p)), { code: 'ENOENT' },
         `${p} not created`)
@@ -3853,6 +3854,185 @@ t.test('max decompression ratio', t => {
       t.end()
     })
     u.end(data)
+  })
+
+  t.end()
+})
+
+t.test('valid relative symlink with .. should be extracted', async t => {
+  const extract = require('../lib/extract.js')
+  const makeTar = () => {
+    // foo/file.txt (regular file)
+    // bar/link.txt -> ../foo/file.txt (valid relative symlink)
+    const chunks = []
+
+    const fooDirHeader = Buffer.alloc(512)
+    new Header({
+      path: 'foo/',
+      type: 'Directory',
+      mode: 0o755,
+    }).encode(fooDirHeader, 0)
+    chunks.push(fooDirHeader)
+
+    const fileContent = 'hello world'
+    const fileHeader = Buffer.alloc(512)
+    new Header({
+      path: 'foo/file.txt',
+      type: 'File',
+      mode: 0o644,
+      size: fileContent.length,
+    }).encode(fileHeader, 0)
+    chunks.push(fileHeader)
+
+    const contentBuf = Buffer.alloc(512)
+    contentBuf.write(fileContent)
+    chunks.push(contentBuf)
+
+    const barDirHeader = Buffer.alloc(512)
+    new Header({
+      path: 'bar/',
+      type: 'Directory',
+      mode: 0o755,
+    }).encode(barDirHeader, 0)
+    chunks.push(barDirHeader)
+
+    const symlinkHeader = Buffer.alloc(512)
+    new Header({
+      path: 'bar/link.txt',
+      type: 'SymbolicLink',
+      linkpath: '../foo/file.txt',
+    }).encode(symlinkHeader, 0)
+    chunks.push(symlinkHeader)
+
+    const escapedSymlinkHeader = Buffer.alloc(512)
+    new Header({
+      path: 'bar/badlink.txt',
+      type: 'SymbolicLink',
+      linkpath: '../../oh/no',
+    }).encode(escapedSymlinkHeader)
+    chunks.push(escapedSymlinkHeader)
+
+    chunks.push(Buffer.alloc(1024))
+
+    return Buffer.concat(chunks)
+  }
+
+  const dir = t.testdir({
+    'test.tar': makeTar(),
+  })
+
+  const warnings = []
+
+  await extract({
+    cwd: dir,
+    file: dir + '/test.tar',
+    onwarn: (c, m) => warnings.push([c, m]),
+  })
+
+  t.ok(fs.lstatSync(dir + '/foo/file.txt').isFile())
+  t.ok(fs.lstatSync(dir + '/bar/link.txt').isSymbolicLink())
+  // windows reports symlink targets with \ separators
+  t.equal(fs.readlinkSync(dir + '/bar/link.txt').replace(/\\/g, '/'),
+    '../foo/file.txt')
+  t.equal(
+    fs.readFileSync(dir + '/bar/link.txt', 'utf8'),
+    'hello world'
+  )
+  t.throws(() => fs.lstatSync(dir + '/bar/badlink.txt'))
+  t.strictSame(warnings, [
+    ['TAR_ENTRY_ERROR', 'linkpath escapes extraction directory'],
+  ])
+})
+
+t.test('absolute symlink linkpaths have their root stripped', t => {
+  // GHSA-8qq5-rm4j-mr97: an absolute linkpath points outside of the
+  // extraction directory, so its root is stripped just like the path's.
+  const data = makeTar([
+    {
+      path: 'posix',
+      type: 'SymbolicLink',
+      linkpath: '/etc/passwd',
+    },
+    {
+      path: 'drive',
+      type: 'SymbolicLink',
+      linkpath: 'C:/Windows/win.ini',
+    },
+    {
+      path: 'unc',
+      type: 'SymbolicLink',
+      linkpath: '//host/share/file',
+    },
+    '',
+    '',
+  ])
+
+  const expect = {
+    posix: 'etc/passwd',
+    drive: 'Windows/win.ini',
+    unc: 'host/share/file',
+  }
+
+  const check = (t, dir, warnings) => {
+    t.strictSame(warnings, [
+      ['TAR_ENTRY_INFO', 'stripping / from absolute linkpath', '/etc/passwd'],
+      ['TAR_ENTRY_INFO', 'stripping C:/ from absolute linkpath',
+        'C:/Windows/win.ini'],
+      ['TAR_ENTRY_INFO', 'stripping // from absolute linkpath',
+        '//host/share/file'],
+    ])
+    for (const [p, target] of Object.entries(expect)) {
+      t.equal(fs.readlinkSync(path.resolve(dir, p)).replace(/\\/g, '/'),
+        target, `${p} target is relative`)
+    }
+    t.end()
+  }
+
+  const onwarn = warnings => (c, w, d) => warnings.push([c, w, d.linkpath])
+
+  t.test('async', t => {
+    const dir = t.testdir({})
+    const warnings = []
+    new Unpack({
+      cwd: dir,
+      onwarn: onwarn(warnings),
+    }).on('close', () => check(t, dir, warnings)).end(data)
+  })
+
+  t.test('sync', t => {
+    const dir = t.testdir({})
+    const warnings = []
+    new UnpackSync({
+      cwd: dir,
+      onwarn: onwarn(warnings),
+    }).end(data)
+    check(t, dir, warnings)
+  })
+
+  t.test('preservePaths keeps them', t => {
+    const dir = t.testdir({})
+    const warnings = []
+    new UnpackSync({
+      cwd: dir,
+      preservePaths: true,
+      onwarn: onwarn(warnings),
+    }).end(makeTar([
+      {
+        path: 'posix',
+        type: 'SymbolicLink',
+        linkpath: '/etc/passwd',
+      },
+      '',
+      '',
+    ]))
+    t.strictSame(warnings, [])
+    // windows turns an absolute target into a namespaced path
+    if (!isWindows) {
+      t.equal(fs.readlinkSync(path.resolve(dir, 'posix')), '/etc/passwd')
+    } else {
+      t.ok(fs.lstatSync(path.resolve(dir, 'posix')).isSymbolicLink())
+    }
+    t.end()
   })
 
   t.end()
