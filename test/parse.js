@@ -919,3 +919,36 @@ t.test('extended header fields only apply to the next file entry', t => {
 
   t.end()
 })
+
+t.test('negative entry sizes are refused', t => {
+  // a checksum-valid header with a base-256 encoded size of -512
+  const neg = new Header({ path: 'negative-size', type: 'File', mode: 0o644 })
+  neg.size = -512
+  neg.encode()
+  // a pax extended header asking for a negative size
+  const paxRecord = '14 size=-1000\n'
+  const data = makeTar([
+    neg.block,
+    { path: 'PaxHeader/after', type: 'ExtendedHeader', size: paxRecord.length },
+    paxRecord,
+    { path: 'after', type: 'File', size: 3 },
+    'abc',
+    '',
+    '',
+  ])
+
+  const entries = []
+  const warnings = []
+  const p = new Parse()
+  p.on('warn', (c, m) => warnings.push([c, m]))
+  p.on('entry', entry => {
+    entries.push([entry.path, entry.size])
+    entry.resume()
+  })
+  p.on('end', () => {
+    t.strictSame(entries, [['negative-size', null], ['after', 3]])
+    t.strictSame(warnings, [])
+    t.end()
+  })
+  p.end(data)
+})

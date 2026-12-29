@@ -658,3 +658,29 @@ t.test('do not apply ex/gex to meta entries', t => {
 
   return t.end()
 })
+
+t.test('no negative size', t => {
+  const i = new Header({ size: -1000 })
+  // stubbornly refuse
+  t.equal(i.size, null)
+  t.equal(new Header({ size: '-1000' }).size, null)
+
+  // a checksum-valid header block with a base-256 encoded negative size
+  const neg = new Header({ path: 'x', type: 'File', mode: 0o644 })
+  neg.size = -512
+  neg.encode()
+  t.equal(neg.block[124], 0xff, 'size is a base-256 negative number')
+  const h = new Header(neg.block)
+  t.equal(h.cksumValid, true)
+  t.equal(h.size, null, 'negative size in the header block is refused')
+
+  // negative sizes in local or global extended headers are refused too,
+  // and the size from the header block is used instead
+  const ok = new Header({ path: 'x', type: 'File', size: 1 })
+  ok.encode()
+  for (const size of [-1000, '-1000']) {
+    t.equal(new Header(ok.block, 0, { size }, null).size, 1, 'ex ' + size)
+    t.equal(new Header(ok.block, 0, null, { size }).size, 1, 'gex ' + size)
+  }
+  t.end()
+})

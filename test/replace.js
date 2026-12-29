@@ -5,6 +5,7 @@ const path = require('path')
 const fs = require('fs')
 const mutateFS = require('mutate-fs')
 const list = require('../lib/list.js')
+const Header = require('../lib/header.js')
 const { resolve } = require('path')
 
 const fixtures = path.resolve(__dirname, 'fixtures')
@@ -423,6 +424,79 @@ t.test('create tarball out of another tarball', t => {
       f: out,
       cwd: tars,
     }, ['@utf8.tar']).then(() => check(out, t))
+  })
+
+  t.end()
+})
+
+t.test('negative size in an entry header does not loop forever', t => {
+  // a single checksum-valid ustar header whose base-256 size field is -512.
+  // skipping its body would undo the 512-byte header step, so the scan for
+  // the append position would never move forward.
+  const h = new Header({
+    path: 'negative-size',
+    type: 'File',
+    mode: 0o644,
+    mtime: new Date('2000-01-01T00:00:00.000Z'),
+  })
+  h.size = -512
+  const negative = Buffer.alloc(512)
+  h.encode(negative, 0)
+  t.equal(negative[124], 0xff, 'size is a base-256 negative number')
+
+  const td = {
+    'negative-size.tar': negative,
+    'add.txt': 'hello\n',
+  }
+
+  // turn an endless scan into a failure rather than a hang
+  const maxReads = 1000
+  const { read, readSync } = fs
+  let reads = 0
+  t.beforeEach(() => {
+    reads = 0
+  })
+  fs.readSync = function () {
+    if (++reads > maxReads) {
+      throw new Error('stuck reading the same header')
+    }
+    return readSync.apply(this, arguments)
+  }
+  fs.read = function () {
+    if (++reads > maxReads) {
+      const cb = arguments[arguments.length - 1]
+      return process.nextTick(() =>
+        cb(new Error('stuck reading the same header')))
+    }
+    return read.apply(this, arguments)
+  }
+  t.teardown(() => {
+    fs.readSync = readSync
+    fs.read = read
+  })
+
+  const check = (file, t) => {
+    const actual = []
+    list({
+      file,
+      sync: true,
+      onentry: entry => actual.push(entry.path),
+    })
+    t.same(actual, ['negative-size', 'add.txt'])
+    t.end()
+  }
+
+  t.test('sync', t => {
+    const dir = t.testdir(td)
+    const file = resolve(dir, 'negative-size.tar')
+    r({ sync: true, file, cwd: dir }, ['add.txt'])
+    check(file, t)
+  })
+
+  t.test('async', t => {
+    const dir = t.testdir(td)
+    const file = resolve(dir, 'negative-size.tar')
+    r({ file, cwd: dir }, ['add.txt']).then(() => check(file, t), t.threw)
   })
 
   t.end()
