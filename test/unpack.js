@@ -4037,3 +4037,232 @@ t.test('absolute symlink linkpaths have their root stripped', t => {
 
   t.end()
 })
+
+t.test('no linking through a symlink', t => {
+  // CVE-2026-26960: a link may not be made through a symlink, or a chain
+  // of symlinks that each stay inside the cwd can reach outside of it.
+  const types = ['Link', 'SymbolicLink']
+  for (const type of types) {
+    t.test(type, t => {
+      const exploit = makeTar([
+        {
+          type: 'SymbolicLink',
+          path: 'a/b/up',
+          linkpath: '../..',
+          mode: 0o755,
+        },
+        {
+          type: 'SymbolicLink',
+          path: 'a/b/escape',
+          linkpath: 'up/..',
+          mode: 0o755,
+        },
+        {
+          type,
+          path: 'exploit',
+          linkpath: 'a/b/escape/exploited-file',
+          mode: 0o755,
+        },
+        '',
+        '',
+      ])
+      const setup = t => t.testdir({
+        x: {},
+        'exploited-file': 'original content',
+      })
+      const check = t => {
+        fs.writeFileSync(t.testdirName + '/x/exploit', 'pwned')
+        t.equal(
+          fs.readFileSync(t.testdirName + '/exploited-file', 'utf8'),
+          'original content'
+        )
+      }
+      const expectError = {
+        message: /^TAR_SYMLINK_ERROR/,
+        code: 'TAR_SYMLINK_ERROR',
+        path: /a.b.escape.exploited-file$/,
+        symlink: /a.b.escape$/,
+      }
+      t.test('sync', t => {
+        const cwd = path.resolve(setup(t), 'x')
+        t.throws(() => {
+          new UnpackSync({ cwd, strict: true }).end(exploit)
+        }, expectError)
+        check(t)
+        t.end()
+      })
+      t.test('async', async t => {
+        const cwd = path.resolve(setup(t), 'x')
+        await t.rejects(new Promise((res, rej) => {
+          new Unpack({ cwd, strict: true })
+            .on('finish', res)
+            .on('error', rej)
+            .end(exploit)
+        }), expectError)
+        check(t)
+      })
+      t.end()
+    })
+  }
+  t.end()
+})
+
+t.test('no linking through a symlink that is already on disk', t => {
+  const exploit = makeTar([
+    {
+      type: 'Link',
+      path: 'hard',
+      linkpath: 'a/b/escape/exploited-file',
+    },
+    {
+      type: 'SymbolicLink',
+      path: 'sym',
+      linkpath: 'a/b/escape/exploited-file',
+    },
+    '',
+    '',
+  ])
+  const setup = t => {
+    const dir = t.testdir({
+      x: { a: { b: {} } },
+      'exploited-file': 'original content',
+    })
+    // a junction, so that it can be made on windows as well
+    fs.symlinkSync('../../..', path.resolve(dir, 'x/a/b/escape'), 'junction')
+    return dir
+  }
+  const onwarn = warnings => (c, w, d) =>
+    warnings.push([c, w, d.code, d.entry.path])
+
+  const check = (t, dir, warnings) => {
+    t.strictSame(warnings, [
+      ['TAR_ENTRY_ERROR',
+        'TAR_SYMLINK_ERROR: Cannot extract through symbolic link',
+        'TAR_SYMLINK_ERROR', 'hard'],
+      ['TAR_ENTRY_ERROR',
+        'TAR_SYMLINK_ERROR: Cannot extract through symbolic link',
+        'TAR_SYMLINK_ERROR', 'sym'],
+    ])
+    for (const p of ['hard', 'sym']) {
+      t.throws(() => fs.lstatSync(path.resolve(dir, 'x', p)),
+        { code: 'ENOENT' }, `${p} not created`)
+    }
+    t.end()
+  }
+
+  t.test('async', t => {
+    const dir = setup(t)
+    const warnings = []
+    new Unpack({ cwd: path.resolve(dir, 'x'), onwarn: onwarn(warnings) })
+      .on('close', () => check(t, dir, warnings))
+      .end(exploit)
+  })
+
+  t.test('sync', t => {
+    const dir = setup(t)
+    const warnings = []
+    new UnpackSync({ cwd: path.resolve(dir, 'x'), onwarn: onwarn(warnings) })
+      .end(exploit)
+    check(t, dir, warnings)
+  })
+
+  t.test('preservePaths allows it', t => {
+    const dir = setup(t)
+    const warnings = []
+    new UnpackSync({
+      cwd: path.resolve(dir, 'x'),
+      preservePaths: true,
+      onwarn: onwarn(warnings),
+    }).end(exploit)
+    t.strictSame(warnings, [])
+    t.ok(fs.lstatSync(path.resolve(dir, 'x/hard')).isFile(), 'hard created')
+    t.ok(fs.lstatSync(path.resolve(dir, 'x/sym')).isSymbolicLink(),
+      'sym created')
+    t.end()
+  })
+
+  t.end()
+})
+
+t.test('links that do not go through a symlink are made', t => {
+  const data = makeTar([
+    {
+      type: 'Directory',
+      path: 'd/',
+      mode: 0o755,
+    },
+    {
+      type: 'File',
+      path: 'd/f',
+      size: 2,
+    },
+    'ok',
+    {
+      type: 'Link',
+      path: 'hard',
+      linkpath: 'd/f',
+    },
+    {
+      type: 'SymbolicLink',
+      path: 'sym',
+      linkpath: 'd/f',
+    },
+    {
+      type: 'SymbolicLink',
+      path: 'd/sym',
+      linkpath: './f',
+    },
+    {
+      type: 'SymbolicLink',
+      path: 'here',
+      linkpath: '.',
+    },
+    '',
+    '',
+  ])
+
+  const check = (t, cwd, warnings) => {
+    t.strictSame(warnings, [])
+    for (const p of ['d/f', 'hard', 'sym', 'd/sym']) {
+      t.equal(fs.readFileSync(path.resolve(cwd, p), 'utf8'), 'ok', p)
+    }
+    t.ok(fs.lstatSync(path.resolve(cwd, 'here')).isSymbolicLink(), 'here')
+    t.end()
+  }
+
+  const onwarn = warnings => (c, w) => warnings.push([c, w])
+
+  // the cwd itself may be a symlink, for example /tmp on macOS
+  for (const cwdIsSymlink of [false, true]) {
+    const setup = t => {
+      const dir = t.testdir({ real: {} })
+      if (!cwdIsSymlink) {
+        return path.resolve(dir, 'real')
+      }
+      const cwd = path.resolve(dir, 'cwd')
+      fs.symlinkSync(path.resolve(dir, 'real'), cwd, 'junction')
+      return cwd
+    }
+
+    t.test(`cwd is a symlink: ${cwdIsSymlink}`, t => {
+      t.test('async', t => {
+        const cwd = setup(t)
+        const warnings = []
+        new Unpack({ cwd, onwarn: onwarn(warnings) })
+          .on('close', () => check(t, cwd, warnings))
+          .end(data)
+      })
+
+      t.test('sync', t => {
+        const cwd = setup(t)
+        const warnings = []
+        new UnpackSync({ cwd, onwarn: onwarn(warnings) }).end(data)
+        check(t, cwd, warnings)
+      })
+
+      t.end()
+    })
+  }
+
+  t.end()
+})
