@@ -93,6 +93,37 @@ t.test('unicode shenanigans', t => {
   t.notOk(reserve([cafePath2], cafe2))
 })
 
+t.test('case folding shenanigans', t => {
+  // these name the same file on case-insensitive filesystems such as
+  // macOS's APFS, so they must collide, or a symlink and a file could
+  // race to be written to the same location on disk.
+  const pairs = [
+    ['ﬀ', 'FF'], // ﬀ ligature
+    ['ß', 'ss'], // ß
+    ['ſ', 'S'], // long s
+  ]
+  t.plan(pairs.length * 6)
+  for (const [lig, expanded] of pairs) {
+    let didLig = false
+    let didExpanded = false
+    const ligFn = done => {
+      t.equal(didLig, false, `did ${lig} only once`)
+      t.equal(didExpanded, false, `did ${lig} before ${expanded}`)
+      didLig = true
+      setTimeout(done)
+    }
+    const expandedFn = done => {
+      t.equal(didLig, true, `${expanded} waits for ${lig}`)
+      t.equal(didExpanded, false, `did ${expanded} only once`)
+      didExpanded = true
+      done()
+    }
+    t.ok(reserve([`l/i/g/${lig}`], ligFn), `${lig} starts right away`)
+    t.notOk(reserve([`l/i/g/${expanded}`], expandedFn),
+      `${expanded} waits for ${lig}`)
+  }
+})
+
 t.test('absolute paths and trailing slash', t => {
   let calledA1 = false
   let calledA2 = false
