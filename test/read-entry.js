@@ -222,3 +222,51 @@ t.test('entry without mode', t => {
 
   t.end()
 })
+
+t.test('extended headers do not apply to meta entries', t => {
+  // a pending pax size must not change how big an intervening extension
+  // header is, or the parser will ignore (or mis-read) its body.
+  const metaTypes = [
+    'ExtendedHeader',
+    'GlobalExtendedHeader',
+    'NextFileHasLongPath',
+    'NextFileHasLongLinkpath',
+    'OldGnuLongPath',
+    'OldExtendedHeader',
+  ]
+  const ex = { size: 2 * 1024 * 1024, path: 'smuggled', linkpath: 'link' }
+  const gex = { size: 3 * 1024 * 1024, uid: 1234 }
+  for (const type of metaTypes) {
+    const h = new Header({
+      path: 'PaxHeader/foo',
+      size: 23,
+      type,
+    })
+    h.encode()
+    const entry = new ReadEntry(new Header(h.block), ex, gex)
+    t.match(entry, {
+      meta: true,
+      type,
+      path: 'PaxHeader/foo',
+      size: 23,
+      remain: 23,
+      extended: ex,
+      globalExtended: gex,
+    }, type)
+    t.equal(entry.linkpath, '', `${type} linkpath not taken from ex`)
+    t.not(entry.uid, 1234, `${type} uid not taken from global header`)
+  }
+
+  // but the file entry that follows them does get the extended fields
+  const h = new Header({ path: 'foo', size: 23, type: 'File' })
+  h.encode()
+  const entry = new ReadEntry(new Header(h.block), ex, gex)
+  t.match(entry, {
+    meta: false,
+    path: 'smuggled',
+    linkpath: 'link',
+    size: 3 * 1024 * 1024,
+    uid: 1234,
+  })
+  t.end()
+})

@@ -790,3 +790,132 @@ t.test('warnings that are not so bad', t => {
   })
   p.end(data)
 })
+
+t.test('extended header fields only apply to the next file entry', t => {
+  // A pending pax `size` must not be applied to an intervening extension
+  // header (pax x/g, GNU L/K).  If it were, that header's body would be
+  // stretched over the following file header, and node-tar would see
+  // different archive members than other tar implementations do.
+  const paxRecord = (k, v) => {
+    const s = ` ${k}=${v}\n`
+    let len = s.length + 1
+    while (len !== String(len).length + s.length) {
+      len = String(len).length + s.length
+    }
+    return len + s
+  }
+  const pax = (type, records) => {
+    const body = records.join('')
+    return [{ path: 'PaxHeader/x', type, size: body.length }, body]
+  }
+  const gnu = (type, value) =>
+    [{ path: '././@LongLink', type, size: value.length }, value]
+  const body1k = new Array(1025).join('a')
+  const after = [{ path: 'after', type: 'File', size: 3 }, 'abc']
+
+  const parse = (data, opt) => new Promise(resolve => {
+    const entries = []
+    const ignored = []
+    const warnings = []
+    const p = new Parse(opt)
+    p.on('warn', (c, m) => warnings.push([c, m]))
+    p.on('ignoredEntry', entry => ignored.push([entry.type, entry.path]))
+    p.on('entry', entry => {
+      entries.push([entry.type, entry.path, entry.linkpath, entry.size])
+      entry.resume()
+    })
+    p.on('end', () => resolve({ entries, ignored, warnings }))
+    p.end(data)
+  })
+
+  const longPath = [
+    ...pax('ExtendedHeader', [paxRecord('size', 1024)]),
+    ...gnu('NextFileHasLongPath', 'smuggled-long-name'),
+    { path: 'decoy', type: 'File', size: 0 },
+    body1k,
+    ...after,
+  ]
+
+  const longLinkpath = [
+    ...pax('ExtendedHeader', [paxRecord('size', 1024)]),
+    ...gnu('NextFileHasLongLinkpath', 'smuggled-long-linkpath'),
+    { path: 'sym', type: 'SymbolicLink', linkpath: 'decoy' },
+    body1k,
+    ...after,
+  ]
+
+  const longPathExpect = [
+    ['File', 'smuggled-long-name', '', 1024],
+    ['File', 'after', '', 3],
+  ]
+
+  const longLinkpathExpect = [
+    ['SymbolicLink', 'sym', 'smuggled-long-linkpath', 1024],
+    ['File', 'after', '', 3],
+  ]
+
+  t.test('GNU long path', async t => {
+    const res = await parse(makeTar(longPath))
+    t.strictSame(res, { entries: longPathExpect, ignored: [], warnings: [] })
+  })
+
+  t.test('GNU long linkpath', async t => {
+    const res = await parse(makeTar(longLinkpath))
+    t.strictSame(res, {
+      entries: longLinkpathExpect,
+      ignored: [],
+      warnings: [],
+    })
+  })
+
+  t.test('chained pax extended headers', async t => {
+    const res = await parse(makeTar([
+      ...pax('ExtendedHeader', [paxRecord('size', 1024)]),
+      ...pax('ExtendedHeader', [paxRecord('path', 'smuggled-pax-path')]),
+      { path: 'decoy', type: 'File', size: 0 },
+      body1k,
+      ...after,
+    ]))
+    t.strictSame(res, {
+      entries: [
+        ['File', 'smuggled-pax-path', '', 1024],
+        ['File', 'after', '', 3],
+      ],
+      ignored: [],
+      warnings: [],
+    })
+  })
+
+  t.test('global extended header', async t => {
+    const res = await parse(makeTar([
+      ...pax('GlobalExtendedHeader', [paxRecord('size', 1024)]),
+      ...gnu('NextFileHasLongPath', 'smuggled-long-name'),
+      { path: 'decoy', type: 'File', size: 0 },
+      body1k,
+    ]))
+    t.strictSame(res, {
+      entries: [['File', 'smuggled-long-name', '', 1024]],
+      ignored: [],
+      warnings: [],
+    })
+  })
+
+  // the pending pax size must not push a long name/linkpath over the
+  // maxMetaEntrySize limit either, or its body is ignored and the file
+  // is reported under the decoy name in the following header.
+  t.test('GNU long path with maxMetaEntrySize', async t => {
+    const res = await parse(makeTar(longPath), { maxMetaEntrySize: 250 })
+    t.strictSame(res, { entries: longPathExpect, ignored: [], warnings: [] })
+  })
+
+  t.test('GNU long linkpath with maxMetaEntrySize', async t => {
+    const res = await parse(makeTar(longLinkpath), { maxMetaEntrySize: 250 })
+    t.strictSame(res, {
+      entries: longLinkpathExpect,
+      ignored: [],
+      warnings: [],
+    })
+  })
+
+  t.end()
+})
