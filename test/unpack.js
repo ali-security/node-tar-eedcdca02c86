@@ -3296,3 +3296,152 @@ t.test('excessively deep subfolder nesting', async t => {
     check(t, 64)
   })
 })
+
+t.test('hardlink linkpath may not contain ..', t => {
+  // GHSA-34x7-hfp2-rc4v: a hardlink's linkpath is resolved relative to
+  // the cwd, so '..' would let it link to a file outside the extraction
+  // directory, which a later write through the link would then clobber.
+  const data = makeTar([
+    {
+      path: 'exploit_hard',
+      type: 'Link',
+      linkpath: '../secret.txt',
+    },
+    {
+      path: 'sub/',
+      type: 'Directory',
+    },
+    {
+      path: 'sub/exploit_sub',
+      type: 'Link',
+      linkpath: '../secret.txt',
+    },
+    {
+      path: 'sub/file',
+      type: 'File',
+      size: 2,
+    },
+    'ok',
+    {
+      path: 'sub/ok',
+      type: 'Link',
+      linkpath: 'sub/file',
+    },
+    '',
+    '',
+  ])
+
+  const check = (t, dir, warnings) => {
+    const out = path.resolve(dir, 'out')
+    t.strictSame(warnings, [
+      ['TAR_ENTRY_ERROR', "linkpath contains '..'", '../secret.txt'],
+      ['TAR_ENTRY_ERROR', "linkpath contains '..'", '../secret.txt'],
+    ])
+    t.throws(() => fs.lstatSync(path.resolve(out, 'exploit_hard')),
+      { code: 'ENOENT' })
+    t.throws(() => fs.lstatSync(path.resolve(out, 'sub/exploit_sub')),
+      { code: 'ENOENT' })
+    fs.writeFileSync(path.resolve(out, 'exploit_hard'), 'OVERWRITTEN')
+    fs.writeFileSync(path.resolve(out, 'sub/exploit_sub'), 'OVERWRITTEN SUB')
+    t.equal(fs.readFileSync(path.resolve(dir, 'secret.txt'), 'utf8'),
+      'ORIGINAL DATA')
+    // in-tree hardlinks still work
+    t.equal(fs.readFileSync(path.resolve(out, 'sub/ok'), 'utf8'), 'ok')
+    t.end()
+  }
+
+  const onwarn = warnings => (c, w, d) => warnings.push([c, w, d.linkpath])
+
+  t.test('async', t => {
+    const dir = t.testdir({ 'secret.txt': 'ORIGINAL DATA', out: {} })
+    const warnings = []
+    new Unpack({
+      cwd: path.resolve(dir, 'out'),
+      onwarn: onwarn(warnings),
+    }).on('close', () => check(t, dir, warnings)).end(data)
+  })
+
+  t.test('sync', t => {
+    const dir = t.testdir({ 'secret.txt': 'ORIGINAL DATA', out: {} })
+    const warnings = []
+    new UnpackSync({
+      cwd: path.resolve(dir, 'out'),
+      onwarn: onwarn(warnings),
+    }).end(data)
+    check(t, dir, warnings)
+  })
+
+  t.end()
+})
+
+t.test('recognize C:.. as a dot path part in hardlink linkpaths', t => {
+  if (process.platform !== 'win32') {
+    process.env.TESTING_TAR_FAKE_PLATFORM = 'win32'
+    t.teardown(() => {
+      delete process.env.TESTING_TAR_FAKE_PLATFORM
+    })
+  }
+  const Unpack = t.mock('../lib/unpack.js', {
+    path: {
+      ...path.win32,
+      win32: path.win32,
+      posix: path.posix,
+    },
+  })
+  const UnpackSync = Unpack.Sync
+
+  const data = makeTar([
+    {
+      type: 'Link',
+      path: 'a',
+      linkpath: 'C:../x/y/z',
+    },
+    {
+      type: 'Link',
+      path: 'b',
+      linkpath: 'x:..\\y\\z',
+    },
+    {
+      type: 'File',
+      path: 'foo',
+      size: 1,
+    },
+    'y',
+    '',
+    '',
+  ])
+
+  const check = (path, warnings, t) => {
+    t.equal(fs.readFileSync(`${path}/foo`, 'utf8'), 'y')
+    t.strictSame(warnings, [
+      ['TAR_ENTRY_ERROR', "linkpath contains '..'", 'C:../x/y/z', 'a'],
+      ['TAR_ENTRY_ERROR', "linkpath contains '..'", 'x:../y/z', 'b'],
+    ])
+    t.end()
+  }
+
+  t.test('async', t => {
+    const warnings = []
+    const path = t.testdir()
+    new Unpack({
+      cwd: path,
+      onwarn: (c, w, { entry, linkpath }) =>
+        warnings.push([c, w, linkpath, entry.path]),
+    })
+      .on('close', () => check(path, warnings, t))
+      .end(data)
+  })
+
+  t.test('sync', t => {
+    const warnings = []
+    const path = t.testdir()
+    new UnpackSync({
+      cwd: path,
+      onwarn: (c, w, { entry, linkpath }) =>
+        warnings.push([c, w, linkpath, entry.path]),
+    }).end(data)
+    check(path, warnings, t)
+  })
+
+  t.end()
+})
