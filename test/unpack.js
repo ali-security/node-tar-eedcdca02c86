@@ -3626,3 +3626,57 @@ t.test('rooted symlink linkpaths may not escape with ..', t => {
 
   t.end()
 })
+
+t.test('pax path and linkpath values end at a NUL byte', t => {
+  // a NUL byte in a path makes fs calls throw, so the value must end there
+  const pathRecord = '12 path=x\0y\n'
+  const linkpathRecord = '16 linkpath=x\0z\n'
+  const data = makeTar([
+    {
+      path: 'PaxHeader/x',
+      type: 'ExtendedHeader',
+      size: pathRecord.length,
+    },
+    pathRecord,
+    { path: 'placeholder', type: 'File', size: 3 },
+    'abc',
+    {
+      path: 'PaxHeader/link',
+      type: 'ExtendedHeader',
+      size: linkpathRecord.length,
+    },
+    linkpathRecord,
+    { path: 'link', type: 'Link', linkpath: 'placeholder' },
+    '',
+    '',
+  ])
+
+  const check = (t, dir, warnings) => {
+    t.strictSame(warnings, [])
+    t.strictSame(fs.readdirSync(dir).sort(), ['link', 'x'])
+    t.equal(fs.readFileSync(path.resolve(dir, 'x'), 'utf8'), 'abc')
+    t.equal(fs.readFileSync(path.resolve(dir, 'link'), 'utf8'), 'abc')
+    t.end()
+  }
+
+  t.test('async', t => {
+    const dir = t.testdir({})
+    const warnings = []
+    new Unpack({
+      cwd: dir,
+      onwarn: (c, m) => warnings.push([c, m]),
+    }).on('close', () => check(t, dir, warnings)).end(data)
+  })
+
+  t.test('sync', t => {
+    const dir = t.testdir({})
+    const warnings = []
+    new UnpackSync({
+      cwd: dir,
+      onwarn: (c, m) => warnings.push([c, m]),
+    }).end(data)
+    check(t, dir, warnings)
+  })
+
+  t.end()
+})
