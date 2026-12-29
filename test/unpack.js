@@ -24,6 +24,7 @@ const eos = require('end-of-stream')
 const normPath = require('../lib/normalize-windows-path.js')
 const ReadEntry = require('../lib/read-entry.js')
 const Pax = require('../lib/pax.js')
+const zlib = require('zlib')
 
 // On Windows in particular, the "really deep folder path" file
 // often tends to cause problems, which don't indicate a failure
@@ -3795,6 +3796,63 @@ t.test('numeric pax path and linkpath on non-file entries', t => {
       onwarn: (c, m) => warnings.push([c, m]),
     }).end(data)
     check(t, dir, warnings)
+  })
+
+  t.end()
+})
+
+t.test('max decompression ratio', t => {
+  const payload = Buffer.alloc(8 * 1024 * 1024)
+  const data = zlib.gzipSync(makeTar([
+    {
+      path: 'bomb',
+      size: payload.length,
+      type: 'File',
+    },
+    payload,
+    '',
+    '',
+  ]))
+
+  // the aborted entry leaves its partly written file open, and windows
+  // will not remove a directory with an open file in it
+  t.test('aborts compressed bombs by default', { saveFixture: isWindows }, t => {
+    t.plan(2)
+    const cwd = t.testdir({})
+    new Unpack({ cwd })
+      .once('error', er =>
+        t.match(er, {
+          tarCode: 'TAR_ABORT',
+          recoverable: false,
+          cwd: normPath(cwd),
+          message: /max decompression ratio exceeded/,
+        }))
+      .end(data)
+
+    t.throws(
+      () => new UnpackSync({ cwd }).end(data),
+      {
+        tarCode: 'TAR_ABORT',
+        recoverable: false,
+        cwd: normPath(cwd),
+        message: /max decompression ratio exceeded/,
+      },
+      'sync throws'
+    )
+  })
+
+  t.test('can be disabled explicitly', t => {
+    const cwd = t.testdir({})
+    const u = new Unpack({
+      cwd,
+      maxDecompressionRatio: Infinity,
+    })
+    u.on('error', er => t.fail(er.message))
+    u.on('close', () => {
+      t.equal(fs.statSync(path.resolve(cwd, 'bomb')).size, 8 * 1024 * 1024)
+      t.end()
+    })
+    u.end(data)
   })
 
   t.end()

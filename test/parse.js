@@ -952,3 +952,144 @@ t.test('negative entry sizes are refused', t => {
   })
   p.end(data)
 })
+
+t.test('max decompression ratio', t => {
+  const payload = Buffer.alloc(8 * 1024 * 1024)
+  const tarball = makeTar([
+    {
+      path: 'bomb',
+      size: payload.length,
+      type: 'File',
+    },
+    payload,
+    '',
+    '',
+  ])
+  const bomb = zlib.gzipSync(tarball)
+
+  t.test('parsing aborts by default', t => {
+    const p = new Parse({})
+    t.throws(
+      () => p.end(bomb),
+      {
+        tarCode: 'TAR_ABORT',
+        recoverable: false,
+        message: /max decompression ratio exceeded/,
+      },
+      'parsing aborts'
+    )
+    // no-op to abort again
+    p.abort(new Error('hello'))
+    t.end()
+  })
+
+  t.test('aborting only happens one time', t => {
+    const p = new Parse({})
+    t.throws(() => p.abort(new Error('hello')), {
+      message: 'hello',
+      tarCode: 'TAR_ABORT',
+      recoverable: false,
+    })
+    // this is ignored
+    p.end(bomb)
+    t.end()
+  })
+
+  t.test('parsing can disable the limit explicitly', t => {
+    let bytesRead = 0
+    const p = new Parse({
+      maxDecompressionRatio: Infinity,
+      onentry: e => e.on('data', c => (bytesRead += c.length)),
+    })
+    p.on('end', () => {
+      t.equal(bytesRead, 8 * 1024 * 1024)
+      t.end()
+    })
+    p.end(bomb)
+  })
+
+  t.test('abort is emitted once as an error, and parsing stops', t => {
+    const errors = []
+    let bytesRead = 0
+    let ended = false
+    const p = new Parse({
+      onentry: e => e.on('data', c => (bytesRead += c.length)),
+    })
+    p.on('error', er => errors.push(er))
+    p.on('end', () => (ended = true))
+    p.end(bomb)
+    t.equal(errors.length, 1, 'one error')
+    t.match(errors[0], {
+      tarCode: 'TAR_ABORT',
+      recoverable: false,
+      message: /max decompression ratio exceeded/,
+    })
+    t.ok(bytesRead < 8 * 1024 * 1024, 'did not read the whole bomb')
+    setTimeout(() => {
+      t.equal(ended, false, 'parsing never ended')
+      t.end()
+    })
+  })
+
+  t.test('aborting disposes of the decompressor', t => {
+    const p = new Parse()
+    p.on('error', () => {})
+    p.end(bomb)
+    const unzip = Object.getOwnPropertySymbols(p)
+      .find(s => String(s) === 'Symbol(unzip)')
+    const u = p[unzip]
+    t.ok(u, 'got a decompressor')
+    // anything it is asked to do from now on is ignored
+    t.equal(u.write(bomb), true)
+    t.equal(u.end(bomb), u)
+    t.equal(u.emit('data', Buffer.alloc(512)), false)
+    t.end()
+  })
+
+  t.test('compressed bytes passed to end() are counted', t => {
+    // the bomb is about 1020:1, so it only stays under a 1500 limit if the
+    // half of it that is passed to end() is counted too
+    const half = Math.floor(bomb.length / 2)
+    let bytesRead = 0
+    const p = new Parse({
+      maxDecompressionRatio: 1500,
+      onentry: e => e.on('data', c => (bytesRead += c.length)),
+    })
+    p.on('end', () => {
+      t.equal(bytesRead, 8 * 1024 * 1024)
+      t.end()
+    })
+    p.write(bomb.slice(0, half))
+    p.end(bomb.slice(half))
+  })
+
+  t.test('streamed compressed input aborts', t => {
+    const errors = []
+    const p = new Parse({ maxDecompressionRatio: 100 })
+    p.on('entry', e => e.resume())
+    p.on('error', er => errors.push(er))
+    for (let i = 0; i < bomb.length; i += 512) {
+      p.write(bomb.slice(i, i + 512))
+    }
+    p.end()
+    t.equal(errors.length, 1, 'one error')
+    t.match(errors[0], {
+      tarCode: 'TAR_ABORT',
+      recoverable: false,
+      message: /max decompression ratio exceeded: [0-9.]+ > 100$/,
+    })
+    t.end()
+  })
+
+  t.test('brotli bombs abort too', t => {
+    const p = new Parse({ brotli: true })
+    t.throws(() => p.end(zlib.brotliCompressSync(tarball)), {
+      tarCode: 'TAR_ABORT',
+      recoverable: false,
+      message: /max decompression ratio exceeded/,
+    })
+    t.end()
+  })
+
+  t.end()
+})
